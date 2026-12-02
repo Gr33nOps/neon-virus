@@ -1,0 +1,27 @@
+# Build outputs
+bin/
+build/
+Debug/
+Release/
+x64/
+*.exe
+*.dll
+*.pdb
+*.ilk
+*.obj
+*.ipdb
+*.iobj
+*.tlog
+*.log
+
+# Visual Studio user/cache files
+.vs/
+*.vcxproj.user
+*.suo
+*.user
+
+# External SFML SDK (unzip SFML 2.6.1 locally)
+SFML-2.6.1/
+
+# Local save data
+highscore.txt
