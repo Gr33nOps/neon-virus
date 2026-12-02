@@ -261,39 +261,41 @@
 
   function stepSnake() {
     const s = game.snake;
+    let nextDir = s.dir;
     if (s.inputQueue.length > 0) {
-      const next = s.inputQueue.shift();
-      s.dir = next; s.facing = next;
+      nextDir = s.inputQueue.shift();
     }
-    if (!snakeIsMoving()) return false;
+    if (nextDir.x === 0 && nextDir.y === 0) return 'IDLE';
 
+    s.facing = nextDir;
+    const nx = s.segments[0].x + nextDir.x * BLOCK_SIZE;
+    const ny = s.segments[0].y + nextDir.y * BLOCK_SIZE;
+
+    // Check wall bounds BEFORE moving so the head never crosses outside the border
+    if (nx < PLAY_MIN_X || nx >= PLAY_MAX_X || ny < PLAY_MIN_Y || ny >= PLAY_MAX_Y) {
+      return 'COLLIDED';
+    }
+
+    // Check self collision BEFORE moving (tail vacates if not growing on this tick)
+    const checkCount = s.pendingGrowth > 0 ? s.segments.length : s.segments.length - 1;
+    for (let i = 0; i < checkCount; i++) {
+      if (s.segments[i].x === nx && s.segments[i].y === ny) return 'COLLIDED';
+    }
+
+    s.dir = nextDir;
     const prevTail = { ...s.segments[s.segments.length - 1] };
     for (let i = s.segments.length - 1; i > 0; i--) {
       s.segments[i].x = s.segments[i - 1].x;
       s.segments[i].y = s.segments[i - 1].y;
     }
-    s.segments[0].x += s.dir.x * BLOCK_SIZE;
-    s.segments[0].y += s.dir.y * BLOCK_SIZE;
+    s.segments[0].x = nx;
+    s.segments[0].y = ny;
 
     if (s.pendingGrowth > 0 && s.segments.length < MAX_CELLS) {
       s.segments.push(prevTail);
       s.pendingGrowth--;
     }
-    return true;
-  }
-
-  function hitWall() {
-    const h = game.snake.segments[0];
-    return h.x < PLAY_MIN_X || h.x >= PLAY_MAX_X || h.y < PLAY_MIN_Y || h.y >= PLAY_MAX_Y;
-  }
-
-  function hitSelf() {
-    if (!snakeIsMoving()) return false;
-    const h = game.snake.segments[0];
-    for (let i = 1; i < game.snake.segments.length; i++) {
-      if (h.x === game.snake.segments[i].x && h.y === game.snake.segments[i].y) return true;
-    }
-    return false;
+    return 'MOVED';
   }
 
   function checkFoodCollisions() {
@@ -339,13 +341,12 @@
     const delay = currentStepDelay();
     if (game.stepTimer >= delay) {
       game.stepTimer -= delay;
-      if (stepSnake()) {
-        if (hitWall() || hitSelf()) {
-          syncHighscore();
-          playSound('gameOver', 1.0);
-          game.state = GameState.GAME_OVER;
-          return;
-        }
+      const res = stepSnake();
+      if (res === 'COLLIDED') {
+        syncHighscore();
+        playSound('gameOver', 1.0);
+        game.state = GameState.GAME_OVER;
+      } else if (res === 'MOVED') {
         checkFoodCollisions();
       }
     }
@@ -384,13 +385,13 @@
     const half = BLOCK_SIZE * 0.5;
     if (game.food.active) {
       const f = Math.floor(game.animTime * 8) % 4;
-      drawSprite(sprites['foodEnergy' + f], game.food.x + half, game.food.y + half, 28);
+      drawSprite(sprites['foodEnergy' + f], game.food.x + half, game.food.y + half, 24);
     }
     if (game.dna.active) {
       const blink = game.dna.timeRemaining < 2.0 && (Math.floor(game.animTime * 12) % 2 === 0);
       if (!blink) {
         const f = Math.floor(game.animTime * 7) % 4;
-        drawSprite(sprites['foodDna' + f], game.dna.x + half, game.dna.y + half, 32);
+        drawSprite(sprites['foodDna' + f], game.dna.x + half, game.dna.y + half, 26);
       }
     }
 
@@ -403,19 +404,19 @@
         sprites.virusBodyLink,
         (segs[i - 1].x + segs[i].x) * 0.5 + half,
         (segs[i - 1].y + segs[i].y) * 0.5 + half,
-        24,
+        20,
         Math.atan2(dy, dx)
       );
     }
     for (let i = segs.length - 1; i >= 1; i--) {
       const img = (i === segs.length - 1) ? sprites.virusTail : sprites.virusBodyCell;
-      drawSprite(img, segs[i].x + half, segs[i].y + half, 24);
+      drawSprite(img, segs[i].x + half, segs[i].y + half, 20);
     }
     drawSprite(
       sprites.virusHead,
       segs[0].x + half,
       segs[0].y + half,
-      28,
+      22,
       Math.atan2(game.snake.facing.y, game.snake.facing.x)
     );
 
