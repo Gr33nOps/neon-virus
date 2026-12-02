@@ -34,7 +34,7 @@
   const canvas = document.getElementById('gameCanvas');
   const ctx = canvas.getContext('2d');
 
-  // Assets
+  // Sprites
   const sprites = {};
   const SPRITE_FILES = {
     virusHead: './assets/sprites/virus_head.png',
@@ -53,9 +53,30 @@
     bgMenu: './assets/sprites/bg_menu.png'
   };
 
-  const soundBuffers = {};
+  // Cyberpunk + Tron Audio Engine (Web Audio API: SFX + Seamless Looping BGM)
+  const AUDIO_FILES = {
+    turn: './assets/audio/sfx_turn.wav',
+    energy: './assets/audio/sfx_energy.wav',
+    dna: './assets/audio/sfx_dna.wav',
+    dnaSpawn: './assets/audio/sfx_dna_spawn.wav',
+    gameOver: './assets/audio/sfx_gameover.wav',
+    win: './assets/audio/sfx_win.wav',
+    bgm: './assets/audio/bgm_cyber_lab.wav'
+  };
+  const SFX_VOLUMES = {
+    turn: 0.42,
+    energy: 0.72,
+    dna: 0.80,
+    dnaSpawn: 0.58,
+    gameOver: 0.78,
+    win: 0.78
+  };
+
   const rawAudioBytes = {};
+  const soundBuffers = {};
   let audioCtx = null;
+  let bgmSource = null;
+  let bgmGain = null;
 
   function ensureAudioContext() {
     if (!audioCtx) {
@@ -70,14 +91,49 @@
         if (!soundBuffers[key] && buf) {
           soundBuffers[key] = 'decoding';
           audioCtx.decodeAudioData(buf.slice(0))
-            .then((decoded) => { soundBuffers[key] = decoded; })
+            .then((decoded) => {
+              soundBuffers[key] = decoded;
+              if (key === 'bgm') startBgmIfReady();
+            })
             .catch(() => { soundBuffers[key] = null; });
         }
       }
+      startBgmIfReady();
     }
   }
 
-  function playSound(name, pitch = 1.0) {
+  function startBgmIfReady() {
+    if (!audioCtx || bgmSource) return;
+    const buf = soundBuffers.bgm;
+    if (!buf || buf === 'decoding') return;
+    try {
+      bgmGain = audioCtx.createGain();
+      bgmGain.gain.value = targetBgmVolume();
+      bgmGain.connect(audioCtx.destination);
+
+      bgmSource = audioCtx.createBufferSource();
+      bgmSource.buffer = buf;
+      bgmSource.loop = true;
+      bgmSource.connect(bgmGain);
+      bgmSource.start(0);
+    } catch {}
+  }
+
+  function targetBgmVolume() {
+    if (game.muted) return 0;
+    return game.state === GameState.PLAYING ? 0.32 : 0.14;
+  }
+
+  function updateMusicVolume() {
+    if (!audioCtx || !bgmGain) return;
+    try {
+      bgmGain.gain.setTargetAtTime(targetBgmVolume(), audioCtx.currentTime, 0.08);
+    } catch {
+      bgmGain.gain.value = targetBgmVolume();
+    }
+  }
+
+  function playSound(name) {
     if (game.muted) return;
     ensureAudioContext();
     if (!audioCtx) return;
@@ -86,9 +142,8 @@
     try {
       const src = audioCtx.createBufferSource();
       src.buffer = decoded;
-      src.playbackRate.value = pitch;
       const gain = audioCtx.createGain();
-      gain.gain.value = 0.65;
+      gain.gain.value = SFX_VOLUMES[name] ?? 0.7;
       src.connect(gain);
       gain.connect(audioCtx.destination);
       src.start(0);
@@ -104,12 +159,7 @@
         img.src = url;
       })
     );
-    const audioFiles = {
-      move: './assets/audio/music_move.wav',
-      food: './assets/audio/music_food.wav',
-      gameOver: './assets/audio/music_gameover.wav'
-    };
-    const audioPromises = Object.entries(audioFiles).map(([key, url]) =>
+    const audioPromises = Object.entries(AUDIO_FILES).map(([key, url]) =>
       fetch(url)
         .then((r) => (r.ok ? r.arrayBuffer() : null))
         .then((ab) => { if (ab) rawAudioBytes[key] = ab; })
@@ -141,6 +191,11 @@
     food: { x: -100, y: -100, active: false },
     dna: { x: -100, y: -100, active: false, timeRemaining: 0 }
   };
+
+  function setState(nextState) {
+    game.state = nextState;
+    updateMusicVolume();
+  }
 
   function loadHighscore() {
     try {
@@ -249,12 +304,12 @@
     ensureAudioContext();
     if (game.state === GameState.MENU) {
       resetRound();
-      game.state = GameState.PLAYING;
+      setState(GameState.PLAYING);
     }
     if (game.state !== GameState.PLAYING) return;
     const wasIdle = !snakeIsMoving();
     if (queueDirection(dx, dy)) {
-      playSound('move', 1.0);
+      playSound('turn');
       if (wasIdle) game.stepTimer = currentStepDelay();
     }
   }
@@ -271,12 +326,10 @@
     const nx = s.segments[0].x + nextDir.x * BLOCK_SIZE;
     const ny = s.segments[0].y + nextDir.y * BLOCK_SIZE;
 
-    // Check wall bounds BEFORE moving so the head never crosses outside the border
     if (nx < PLAY_MIN_X || nx >= PLAY_MAX_X || ny < PLAY_MIN_Y || ny >= PLAY_MAX_Y) {
       return 'COLLIDED';
     }
 
-    // Check self collision BEFORE moving (tail vacates if not growing on this tick)
     const checkCount = s.pendingGrowth > 0 ? s.segments.length : s.segments.length - 1;
     for (let i = 0; i < checkCount; i++) {
       if (s.segments[i].x === nx && s.segments[i].y === ny) return 'COLLIDED';
@@ -305,12 +358,17 @@
       game.snake.score += SCORE_ENERGY;
       syncHighscore();
       game.energyEatenCount++;
-      playSound('food', 1.0);
+      playSound('energy');
 
-      if (!spawnFood()) { syncHighscore(); game.state = GameState.WIN; return; }
+      if (!spawnFood()) {
+        syncHighscore();
+        playSound('win');
+        setState(GameState.WIN);
+        return;
+      }
       if (!game.dna.active &&
           (game.energyEatenCount === 2 || (game.energyEatenCount > 2 && (game.energyEatenCount - 2) % 4 === 0))) {
-        spawnDNA();
+        if (spawnDNA()) playSound('dnaSpawn');
       }
     }
 
@@ -319,12 +377,13 @@
       game.snake.score += SCORE_DNA;
       syncHighscore();
       deactivateDNA();
-      playSound('food', 1.3);
+      playSound('dna');
     }
 
     if (game.snake.segments.length >= MAX_CELLS) {
       syncHighscore();
-      game.state = GameState.WIN;
+      playSound('win');
+      setState(GameState.WIN);
     }
   }
 
@@ -344,8 +403,8 @@
       const res = stepSnake();
       if (res === 'COLLIDED') {
         syncHighscore();
-        playSound('gameOver', 1.0);
-        game.state = GameState.GAME_OVER;
+        playSound('gameOver');
+        setState(GameState.GAME_OVER);
       } else if (res === 'MOVED') {
         checkFoodCollisions();
       }
@@ -420,7 +479,6 @@
       Math.atan2(game.snake.facing.y, game.snake.facing.x)
     );
 
-    // Simple minimal top bar
     drawText('Score: ' + game.snake.score, 26, '#00ff99', 24, 30, 'left');
     if (game.dna.active) {
       const ratio = Math.max(0, game.dna.timeRemaining / DNA_LIFETIME_SEC);
@@ -491,10 +549,14 @@
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(key)) e.preventDefault();
     ensureAudioContext();
 
-    if (key === 'm' || key === 'M') { game.muted = !game.muted; return; }
+    if (key === 'm' || key === 'M') {
+      game.muted = !game.muted;
+      updateMusicVolume();
+      return;
+    }
 
     if (game.state === GameState.MENU) {
-      if (key === 'Enter' || key === ' ') { resetRound(); game.state = GameState.PLAYING; }
+      if (key === 'Enter' || key === ' ') { resetRound(); setState(GameState.PLAYING); }
       else if (key === 'ArrowUp' || key === 'w' || key === 'W') triggerDirectionInput(0, -1);
       else if (key === 'ArrowDown' || key === 's' || key === 'S') triggerDirectionInput(0, 1);
       else if (key === 'ArrowRight' || key === 'd' || key === 'D') triggerDirectionInput(1, 0);
@@ -502,7 +564,7 @@
     }
 
     if (game.state === GameState.PLAYING) {
-      if (key === 'Escape' || key === 'p' || key === 'P') game.state = GameState.PAUSE;
+      if (key === 'Escape' || key === 'p' || key === 'P') setState(GameState.PAUSE);
       else if (key === 'ArrowUp' || key === 'w' || key === 'W') triggerDirectionInput(0, -1);
       else if (key === 'ArrowDown' || key === 's' || key === 'S') triggerDirectionInput(0, 1);
       else if (key === 'ArrowLeft' || key === 'a' || key === 'A') triggerDirectionInput(-1, 0);
@@ -511,14 +573,14 @@
     }
 
     if (game.state === GameState.PAUSE) {
-      if (key === 'Escape' || key === 'p' || key === 'P') game.state = GameState.PLAYING;
-      else if (key === ' ') { resetRound(); game.state = GameState.MENU; }
+      if (key === 'Escape' || key === 'p' || key === 'P') setState(GameState.PLAYING);
+      else if (key === ' ') { resetRound(); setState(GameState.MENU); }
       return;
     }
 
     if (game.state === GameState.GAME_OVER || game.state === GameState.WIN) {
-      if (key === 'Enter') { resetRound(); game.state = GameState.PLAYING; }
-      else if (key === ' ' || key === 'Escape') { resetRound(); game.state = GameState.MENU; }
+      if (key === 'Enter') { resetRound(); setState(GameState.PLAYING); }
+      else if (key === ' ' || key === 'Escape') { resetRound(); setState(GameState.MENU); }
     }
   });
 
@@ -526,9 +588,9 @@
     ensureAudioContext();
     if (game.state === GameState.MENU || game.state === GameState.GAME_OVER || game.state === GameState.WIN) {
       resetRound();
-      game.state = GameState.PLAYING;
+      setState(GameState.PLAYING);
     } else if (game.state === GameState.PAUSE) {
-      game.state = GameState.PLAYING;
+      setState(GameState.PLAYING);
     }
   });
 
@@ -557,10 +619,10 @@
   });
 
   window.addEventListener('blur', () => {
-    if (game.state === GameState.PLAYING) game.state = GameState.PAUSE;
+    if (game.state === GameState.PLAYING) setState(GameState.PAUSE);
   });
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden && game.state === GameState.PLAYING) game.state = GameState.PAUSE;
+    if (document.hidden && game.state === GameState.PLAYING) setState(GameState.PAUSE);
   });
 
   let lastTs = 0;
@@ -573,11 +635,10 @@
     requestAnimationFrame(loop);
   }
 
-  window.__neonVirus = { game, triggerDirectionInput };
   loadHighscore();
   requestAnimationFrame(loop);
   loadAllAssets().then(() => {
     resetRound();
-    game.state = GameState.MENU;
+    setState(GameState.MENU);
   });
 })();
